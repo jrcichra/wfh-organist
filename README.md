@@ -1,4 +1,4 @@
-# wfh-organist [![Go Report Card](https://goreportcard.com/badge/github.com/jrcichra/wfh-organist)](https://goreportcard.com/report/github.com/jrcichra/wfh-organist) [![Go](https://github.com/jrcichra/wfh-organist/actions/workflows/go.yml/badge.svg)](https://github.com/jrcichra/wfh-organist/actions/workflows/go.yml) [![React](https://github.com/jrcichra/wfh-organist/actions/workflows/react.yml/badge.svg)](https://github.com/jrcichra/wfh-organist/actions/workflows/react.yml)
+# wfh-organist [![Go](https://github.com/jrcichra/wfh-organist/actions/workflows/go.yml/badge.svg)](https://github.com/jrcichra/wfh-organist/actions/workflows/go.yml) [![React](https://github.com/jrcichra/wfh-organist/actions/workflows/react.yml/badge.svg)](https://github.com/jrcichra/wfh-organist/actions/workflows/react.yml)
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/egonelbre/gophers/10cc13c5e29555ec23f689dc985c157a8d4692ab/vector/computer/music.svg" width="250">
