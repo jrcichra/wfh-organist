@@ -6,9 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 )
 
-var curVol = -1
+var (
+	curVol     = -1
+	curVolLock sync.Mutex
+)
 
 func SetVolume(volume int) error {
 	if volume < 0 {
@@ -17,6 +21,10 @@ func SetVolume(volume int) error {
 	if volume > 100 {
 		volume = 100
 	}
+	// several goroutines call this; the check and the shell call are held
+	// together so concurrent changes cannot interleave
+	curVolLock.Lock()
+	defer curVolLock.Unlock()
 	if curVol != volume {
 		curVol = volume
 		// get current script's directory

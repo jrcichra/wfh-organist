@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import Display from "./components/Display";
 import Panic from "./components/Panic";
 import Piston from "./components/Piston";
@@ -33,7 +33,7 @@ function Home() {
 
   const [midiLog, setMidiLog] = useState<string>("");
 
-  const websocket = useRef<WebSocket>();
+  const websocket = useRef<WebSocket | undefined>(undefined);
 
   const firstNote = MidiNumbers.fromNote("c3");
   const lastNote = MidiNumbers.fromNote("f5");
@@ -133,8 +133,11 @@ function Home() {
         console.log("Socket Error: ", error);
       };
       websocket.current.onmessage = (event) => {
-        console.log("Socket Message: ", event.data);
-        setMidiLog(`${midiLog}\n${event.data}\nbob`);
+        // functional update: the closure captured midiLog once at mount, and
+        // the log is capped so it cannot grow without bound
+        setMidiLog((prev) =>
+          `${prev}\n${event.data}`.split("\n").slice(-100).join("\n")
+        );
       };
     }
 
@@ -160,25 +163,24 @@ function Home() {
           if (stop.group != lastGroup) {
             lastGroup = stop.group;
             return (
-              <>
+              <Fragment key={stop.group}>
                 <p className="title">{`${stop.group} Organ`}</p>
                 <div className="col">
                   {stops.map((stop: StopType) => {
                     if (stop.group === lastGroup) {
                       return (
-                        <>
-                          <RockerTab
-                            name={stop.name}
-                            id={`stop/${stop.group}/${stop.name}`}
-                            pressed={stop.pressed}
-                            setPressed={setPressed}
-                          />
-                        </>
+                        <RockerTab
+                          key={`stop/${stop.group}/${stop.name}`}
+                          name={stop.name}
+                          id={`stop/${stop.group}/${stop.name}`}
+                          pressed={stop.pressed}
+                          setPressed={setPressed}
+                        />
                       );
                     }
                   })}
                 </div>
-              </>
+              </Fragment>
             );
           }
         })}
@@ -197,11 +199,9 @@ function Home() {
         >
           <option key="" value=""></option>
           {midiFiles.map((file: string) => (
-            <>
-              <option key={file} value={file}>
-                {file}
-              </option>
-            </>
+            <option key={file} value={file}>
+              {file}
+            </option>
           ))}
         </select>
         <p className="title">General Pistons</p>

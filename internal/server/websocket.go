@@ -18,6 +18,9 @@ var upgrader = websocket.Upgrader{
 	WriteBufferSize: 1024,
 }
 
+// how often to ping so dead connections are noticed and cleaned up
+const wsPingInterval = 54 * time.Second
+
 func (s *Server) wsEndpoint(w http.ResponseWriter, r *http.Request) {
 	upgrader.CheckOrigin = func(r *http.Request) bool { return true }
 	// upgrade this connection to a WebSocket
@@ -25,14 +28,34 @@ func (s *Server) wsEndpoint(w http.ResponseWriter, r *http.Request) {
 	ws, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		log.Println(err)
+		return
 	}
 	key := ws.RemoteAddr().String()
 	log.Println("Websocket Client Connected!", key)
+
+	// a peer that vanishes without closing would otherwise hold this
+	// connection (and its channel in the map) forever
+	ws.SetReadDeadline(time.Now().Add(2 * wsPingInterval))
+	ws.SetPongHandler(func(appData string) error {
+		ws.SetReadDeadline(time.Now().Add(2 * wsPingInterval))
+		return nil
+	})
+
 	ch := make(chan interface{})
 	s.websocketsChannelMutex.Lock()
 	s.websocketChannels[key] = ch
 	s.websocketsChannelMutex.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
+	// when the connection ends, drop its channel so sendNotes does not keep
+	// a dead reference, and close the socket
+	defer func() {
+		s.websocketsChannelMutex.Lock()
+		delete(s.websocketChannels, key)
+		s.websocketsChannelMutex.Unlock()
+		cancel()
+		ws.Close()
+	}()
+
 	go func() {
 		for {
 			select {
@@ -43,6 +66,24 @@ func (s *Server) wsEndpoint(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	// ping periodically so the read deadline above fires on dead peers
+	go func() {
+		ticker := time.NewTicker(wsPingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second)); err != nil {
+					ws.Close() // unblock the reader so cleanup runs now
+					cancel()
+					return
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
 	s.reader(ws, cancel)
 }
 

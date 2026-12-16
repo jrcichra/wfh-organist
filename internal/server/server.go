@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/fatih/color"
 	"github.com/jrcichra/wfh-organist/internal/common"
@@ -36,14 +37,17 @@ type Server struct {
 	out                    midi.Out
 	in                     midi.In
 	stopPlaying            context.CancelFunc
+	stopPlayingMutex       sync.Mutex
 	Feedback               bool
 }
 
 func (s *Server) startHTTP() {
 	// serve the website
 	http.Handle("/", http.FileServer(http.Dir("./gui/dist")))
-	//serve favicon
-	http.Handle("/favicon.ico", http.FileServer(http.Dir("./gui/build/favicon.ico")))
+	// serve favicon (the file lives in gui/src, not in the build output)
+	http.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, "./gui/src/favicon.ico")
+	})
 	// serve /api
 	http.Handle("/api/midi/", s.handleAPI())
 	// handle websocket
@@ -93,7 +97,12 @@ func (s *Server) Run() {
 	for {
 		log.Println("Notes listening on", l.Addr())
 		c, err := l.Accept()
-		common.Must(err)
+		if err != nil {
+			// a transient accept error must not kill the server
+			common.Cont(err)
+			time.Sleep(time.Second)
+			continue
+		}
 		log.Println("Notes connection from:", c.RemoteAddr())
 		log.Println("Ready to play music!")
 		feedbackChan := make(chan interface{})
@@ -125,13 +134,18 @@ func (s *Server) Run() {
 			for {
 				var t types.TCPMessage
 				err := dec.Decode(&t)
-				if err == io.EOF {
-					log.Println("Connection closed by client.")
+				if err != nil {
+					// EOF closes cleanly; any other error means the
+					// connection is broken, and looping would spin on
+					// the same error
+					if err != io.EOF {
+						common.Cont(err)
+					}
+					log.Println("Notes connection ended:", c.RemoteAddr())
 					cancel2()
 					c.Close()
 					return
 				}
-				common.Cont(err)
 				// send through the channel
 				s.notesChan <- t.Body
 			}
@@ -152,15 +166,37 @@ func (s *Server) sendNotes() {
 	for {
 		input := <-s.notesChan
 
-		// send it back through all feedback channels - if sending it wouldn't block
+		// a channel outside 0-15 arriving from the network would panic
+		// writers[m.Channel] below (here and on every client that gets the
+		// feedback), so drop the message before it goes anywhere
+		if ch, ok := channelOf(input); ok && ch > 15 {
+			log.Println("Dropping message with channel out of range:", ch)
+			continue
+		}
+
+		// send it back through all feedback channels - if sending it wouldn't block.
+		// Snapshot under the lock: iterating a map while the accept loop writes
+		// to it is a fatal runtime error.
+		s.feedbackChannelMutex.Lock()
+		feedback := make([]chan interface{}, 0, len(s.feedbackChannels))
 		for _, ch := range s.feedbackChannels {
+			feedback = append(feedback, ch)
+		}
+		s.feedbackChannelMutex.Unlock()
+		for _, ch := range feedback {
 			select {
 			case ch <- input:
 			default:
 			}
 		}
 		// also send it through all the websocket channels - if sending it wouldn't block
+		s.websocketsChannelMutex.Lock()
+		wss := make([]chan interface{}, 0, len(s.websocketChannels))
 		for _, ch := range s.websocketChannels {
+			wss = append(wss, ch)
+		}
+		s.websocketsChannelMutex.Unlock()
+		for _, ch := range wss {
 			select {
 			case ch <- input:
 			default:
@@ -251,5 +287,29 @@ func (s *Server) sendNotes() {
 		default:
 			log.Println("Unknown message type:", m)
 		}
+	}
+}
+
+// channelOf returns the MIDI channel of a message, if it has one.
+func channelOf(m interface{}) (uint8, bool) {
+	switch v := m.(type) {
+	case types.NoteOn:
+		return v.Channel, true
+	case types.NoteOff:
+		return v.Channel, true
+	case types.ProgramChange:
+		return v.Channel, true
+	case types.Aftertouch:
+		return v.Channel, true
+	case types.ControlChange:
+		return v.Channel, true
+	case types.NoteOffVelocity:
+		return v.Channel, true
+	case types.Pitchbend:
+		return v.Channel, true
+	case types.PolyAftertouch:
+		return v.Channel, true
+	default:
+		return 0, false
 	}
 }

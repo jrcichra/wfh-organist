@@ -3,7 +3,6 @@ package main
 import (
 	"flag"
 	"log"
-	_ "net/http/pprof"
 	"os"
 	"strings"
 
@@ -93,7 +92,7 @@ func main() {
 		}
 		go client.Client(*midiPortIn, *serverIP, *serverPort, *protocol, *stdinMode, *delay, midiTuxChan, *profile, *dontControlVolume, *readSerial, *serialPath, *serialBaud)
 	default:
-		log.Fatalf("Unknown mode: %s. Must be 'server' or 'client'\n", *mode)
+		log.Fatalf("Unknown mode: %s. Must be 'client', 'server', or 'local'\n", *mode)
 	}
 	select {}
 }

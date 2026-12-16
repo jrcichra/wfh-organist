@@ -17,9 +17,13 @@ This program listens to MIDI input and sends the notes over TCP. The program use
 - Test modifications to `server.go` or `client.go` locally knowning it would work the same on the LAN or the Internet, because the program goes through the IP stack regardless of what mode
 - Conditionally modify MIDI channels in `client.go` to work with the organ attached on the other end
 
+# Security note
+
+The MIDI TCP port (3131), the web GUI (8080), and its WebSocket have no authentication: anyone who can reach them can play the organ. Only expose them on a trusted network or through a VPN such as Tailscale (see Recommended Applications below).
+
 # Build notes
 
-I used Go 1.17 for this project, but older versions will probably work. There are external cgo dependencies so you'll need a few packages from your distro's package manager. This also means I can't easily provide cross-architecture targets.
+I used Go 1.24 for this project (see `go.mod`); newer versions will probably work. There are external cgo dependencies so you'll need a few packages from your distro's package manager. This also means I can't easily provide cross-architecture targets.
 
 # Server Install
 

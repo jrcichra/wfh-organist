@@ -41,14 +41,13 @@ func (s *State) Open(profile string, notesChan chan interface{}) {
 }
 
 func (s *State) kvPut(key string, value string) error {
-	// log.Println("kvPut", key, value)
 	return s.db.Put([]byte(key), []byte(value))
 }
 
 func (s *State) kvGet(key string) (string, error) {
-	// log.Println("kvGet", key)
 	res, err := s.db.Get([]byte(key))
-	if err != nil && strings.Contains(err.Error(), "key not found") {
+	// a key that was never stored means "not pressed"
+	if errors.Is(err, bitcask.ErrKeyNotFound) {
 		return "false", nil
 	}
 	if err != nil {
@@ -164,6 +163,11 @@ func (s *State) GetPiston(piston int) []APIStop {
 }
 
 func (s *State) codeToNotesChan(id string, code string, pressed bool) (bool, error) {
+	// stops without a code (e.g. "Memory B") have no MIDI to send
+	if strings.TrimSpace(code) == "" {
+		return pressed, nil
+	}
+
 	// split the stop code by whitespace
 	byteStrSets := strings.Split(code, " ")
 	var bytes []byte
@@ -179,6 +183,12 @@ func (s *State) codeToNotesChan(id string, code string, pressed bool) (bool, err
 		bytes = append(bytes, 0x7f)
 	} else {
 		bytes = append(bytes, 0x00)
+	}
+
+	// every MIDI message is 3 bytes; a code that does not divide into whole
+	// messages is malformed and would panic the slicing below
+	if len(bytes)%3 != 0 {
+		return false, fmt.Errorf("stop %s: code %q is not a whole number of MIDI messages", id, code)
 	}
 
 	// send in chunks of 3

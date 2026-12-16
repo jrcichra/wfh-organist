@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io/ioutil"
 	"log"
+	"os"
 	"time"
 
 	"github.com/jrcichra/wfh-organist/pkg/timer"
@@ -34,7 +34,8 @@ func Record(ctx context.Context, in midi.In) error {
 	var inbf bytes.Buffer
 	var outbf bytes.Buffer
 
-	waitForFirstNote := true
+	// started is only read and written by the consumer goroutine below
+	started := false
 
 	var wr *writer.SMF
 	rd := midireader.New(&inbf, nil)
@@ -47,6 +48,16 @@ func Record(ctx context.Context, in midi.In) error {
 				// this thread should end because the program is shutting down
 				return
 			case tm := <-ch:
+				if !started {
+					started = true
+					// start to write the file on the first note
+					log.Println("Recording...")
+					timer.Start()
+					wr = writer.NewSMF(&outbf, 1, smfwriter.TimeFormat(resolution))
+					wr.WriteHeader()
+					wr.Write(meta.FractionalBPM(bpm)) // set the initial bpm
+					wr.Write(meter.M4_4())            // set the meter if needed
+				}
 				deltaticks := resolution.FractionalTicks(bpm, time.Duration(tm.deltaMicrosecs)*time.Microsecond)
 				wr.SetDelta(deltaticks)
 				inbf.Write(tm.data)
@@ -63,9 +74,9 @@ func Record(ctx context.Context, in midi.In) error {
 					// get the epoch
 					file := fmt.Sprintf("recordings/%s.mid", time.Now().Format("2006-01-02__15_04_05"))
 					log.Println("Writing to", file)
-					ioutil.WriteFile(file, outbf.Bytes(), 0644)
+					os.WriteFile(file, outbf.Bytes(), 0644)
 					// reset for a new file when a new note comes in
-					waitForFirstNote = true
+					started = false
 					// reset the buffers
 					inbf.Reset()
 					outbf.Reset()
@@ -80,19 +91,8 @@ func Record(ctx context.Context, in midi.In) error {
 			return
 		}
 
-		// Probably racey but this is all I can come up with at the moment
-		if waitForFirstNote {
-			waitForFirstNote = false
-			// start to write the file
-			log.Println("Recording...")
-			timer.Start()
-			wr = writer.NewSMF(&outbf, 1, smfwriter.TimeFormat(resolution))
-			wr.WriteHeader()
-			wr.Write(meta.FractionalBPM(bpm)) // set the initial bpm
-			wr.Write(meter.M4_4())            // set the meter if needed
-		}
-
-		// reset the timer
+		// the header and the started flag are handled by the consumer
+		// goroutine, so only the message itself crosses the channel
 		timer.Reset()
 
 		ch <- timedMsg{data: data, deltaMicrosecs: deltaMicrosecs}

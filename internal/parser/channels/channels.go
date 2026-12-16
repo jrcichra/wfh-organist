@@ -62,5 +62,12 @@ func CheckOffset(channel uint8, note uint8, csvRecords []types.MidiCSVRecord) ui
 			ret = ret + msg.Offset
 		}
 	}
+	// a negative offset on a low key used to wrap around to a high one
+	if ret < 0 {
+		ret = 0
+	}
+	if ret > 127 {
+		ret = 127
+	}
 	return uint8(ret)
 }

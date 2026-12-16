@@ -1,7 +1,7 @@
 package config
 
 import (
-	"io/ioutil"
+	"os"
 
 	"github.com/jrcichra/wfh-organist/internal/common"
 	"gopkg.in/yaml.v3"
@@ -13,36 +13,37 @@ type Stop struct {
 	Group string `yaml:"group" json:"group"`
 }
 
-type Group []Stop
-
 type Config struct {
 	Stops []Stop `yaml:"stops" json:"stops"`
 }
 
 func (c *Config) Read(profile string) {
+	data, err := os.ReadFile(profile + "/stops.yaml")
+	common.Must(err)
 
-	type File struct {
-		Stops []map[string]Group `yaml:"stops" json:"stops"`
+	// walk the YAML nodes by hand: unmarshalling the groups into a Go map
+	// would randomize their order on every read, and the GUI shows the
+	// stops in file order
+	var node yaml.Node
+	common.Must(yaml.Unmarshal(data, &node))
+	if len(node.Content) == 0 {
+		return
 	}
-
-	var f File
-
-	data, err := ioutil.ReadFile(profile + "/stops.yaml")
-	common.Must(err)
-	err = yaml.Unmarshal(data, &f)
-	common.Must(err)
-
-	// restructure the data
-	for _, top := range f.Stops {
-		for groupName, group := range top {
-			for _, stop := range group {
-				c.Stops = append(c.Stops, Stop{Name: stop.Name, Code: stop.Code, Group: groupName})
+	root := node.Content[0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "stops" {
+			continue
+		}
+		// each entry is a single-key mapping: group name -> list of stops
+		for _, groupNode := range root.Content[i+1].Content {
+			for j := 0; j+1 < len(groupNode.Content); j += 2 {
+				groupName := groupNode.Content[j].Value
+				var stops []Stop
+				common.Must(groupNode.Content[j+1].Decode(&stops))
+				for _, stop := range stops {
+					c.Stops = append(c.Stops, Stop{Name: stop.Name, Code: stop.Code, Group: groupName})
+				}
 			}
 		}
 	}
-}
-
-func (c *Config) ReadString(data string) {
-	err := yaml.Unmarshal([]byte(data), c)
-	common.Cont(err)
 }

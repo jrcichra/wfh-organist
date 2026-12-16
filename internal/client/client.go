@@ -5,12 +5,11 @@ import (
 	"context"
 	"encoding/gob"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"log"
 	"net"
-	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/fatih/color"
@@ -30,7 +29,7 @@ import (
 func dial(serverIP string, serverPort int, protocol string) net.Conn {
 	// keep trying to connect
 	for {
-		serverStr := fmt.Sprintf("%s:%d", serverIP, serverPort)
+		serverStr := net.JoinHostPort(serverIP, strconv.Itoa(serverPort))
 		log.Println("Connecting to " + serverStr + "...")
 		conn, err := net.Dial(protocol, serverStr)
 		if err != nil {
@@ -73,9 +72,6 @@ func Client(midiPort int, serverIP string, serverPort int, protocol string, stdi
 	if !dontControlVolume {
 		go volume.SetVolume(common.HIGH_VOLUME)
 	}
-
-	// http server for debug pprof
-	go http.ListenAndServe(":8081", nil)
 
 	// in either mode read the serial for now
 	if readSerial {
@@ -183,160 +179,154 @@ func sendNotesClient(ctx context.Context, conn net.Conn, delay int, notesChan ch
 			continue
 		}
 
-		go func() {
-			if delay > 0 {
-				time.Sleep(time.Duration(delay) * time.Millisecond)
-			}
-			// quit this routine if we're shutting down
-			select {
-			case <-ctx.Done():
-				return
-			default:
-			}
-			// process messages differently based on type
-			// this is just so we can deal with a single known struct with exposed fields
-			switch v := msg.(type) {
-			case channel.NoteOn:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.NoteOn{
-						Time:     time.Now(),
-						Channel:  channel,
-						Key:      key,
-						Velocity: v.Velocity(),
-					}})
-					if err != nil {
-						common.Cont(err)
-						// put the note back on the channel
-						notesChan <- msg
-						reconnect = true
-					}
-					if !dontControlVolume {
-						go volume.SetVolume(common.LOW_VOLUME)
-						t.Reset()
-					}
+		if delay > 0 {
+			time.Sleep(time.Duration(delay) * time.Millisecond)
+		}
+		// quit this routine if we're shutting down
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		// encode inline in this one loop: gob.Encoder is not safe for
+		// concurrent use, and a goroutine per message would interleave
+		// bytes on the wire and reorder notes.
+		// process messages differently based on type
+		// this is just so we can deal with a single known struct with exposed fields
+		switch v := msg.(type) {
+		case channel.NoteOn:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.NoteOn{
+					Time:     time.Now(),
+					Channel:  channel,
+					Key:      key,
+					Velocity: v.Velocity(),
+				}})
+				if err != nil {
+					// the connection is broken; drop this note and reconnect.
+					// putting the note back would deadlock: this loop is the
+					// only reader of notesChan.
+					common.Cont(err)
+					reconnect = true
+				}
+				if !dontControlVolume {
+					go volume.SetVolume(common.LOW_VOLUME)
+					t.Reset()
+				}
 
-				}
-			case channel.NoteOff:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.NoteOff{
-						Time:    time.Now(),
-						Channel: channel,
-						Key:     key,
-					}})
-					if err != nil {
-						common.Cont(err)
-						notesChan <- msg
-						reconnect = true
-					}
-				}
-			case channel.ProgramChange:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.ProgramChange{
-						Time:    time.Now(),
-						Channel: channel,
-						Program: v.Program(),
-					}})
-					if err != nil {
-						common.Cont(err)
-						notesChan <- msg
-						reconnect = true
-					}
-				}
-			case channel.Aftertouch:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.Aftertouch{
-						Time:     time.Now(),
-						Channel:  channel,
-						Pressure: v.Pressure(),
-					}})
-					if err != nil {
-						common.Cont(err)
-						notesChan <- msg
-						reconnect = true
-					}
-				}
-			case channel.ControlChange:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.ControlChange{
-						Time:       time.Now(),
-						Channel:    channel,
-						Controller: v.Controller(),
-						Value:      v.Value(),
-					}})
-					if err != nil {
-						common.Cont(err)
-						notesChan <- msg
-						reconnect = true
-					}
-				}
-			case channel.NoteOffVelocity:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.NoteOffVelocity{
-						Time:     time.Now(),
-						Channel:  channel,
-						Key:      key,
-						Velocity: v.Velocity(),
-					}})
-					if err != nil {
-						common.Cont(err)
-						notesChan <- msg
-						reconnect = true
-					}
-				}
-			case channel.Pitchbend:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.Pitchbend{
-						Time:     time.Now(),
-						Channel:  channel,
-						Value:    v.Value(),
-						AbsValue: v.AbsValue(),
-					}})
-					if err != nil {
-						common.Cont(err)
-						notesChan <- msg
-						reconnect = true
-					}
-				}
-			case channel.PolyAftertouch:
-				channel := channels.CheckChannel(v.Channel(), csvRecords)
-				key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
-				if channel != 255 {
-					err := encoder.Encode(types.TCPMessage{Body: types.PolyAftertouch{
-						Time:     time.Now(),
-						Channel:  channel,
-						Key:      key,
-						Pressure: v.Pressure(),
-					}})
-					if err != nil {
-						common.Cont(err)
-						notesChan <- msg
-						reconnect = true
-					}
-				}
-			case types.Raw:
-				err := encoder.Encode(types.TCPMessage{Body: types.Raw{
-					Time: v.Time,
-					Data: v.Data,
+			}
+		case channel.NoteOff:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.NoteOff{
+					Time:    time.Now(),
+					Channel: channel,
+					Key:     key,
 				}})
 				if err != nil {
 					common.Cont(err)
-					notesChan <- msg
 					reconnect = true
 				}
-			default:
-				log.Println("Unknown message type:", v)
 			}
-		}()
+		case channel.ProgramChange:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.ProgramChange{
+					Time:    time.Now(),
+					Channel: channel,
+					Program: v.Program(),
+				}})
+				if err != nil {
+					common.Cont(err)
+					reconnect = true
+				}
+			}
+		case channel.Aftertouch:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.Aftertouch{
+					Time:     time.Now(),
+					Channel:  channel,
+					Pressure: v.Pressure(),
+				}})
+				if err != nil {
+					common.Cont(err)
+					reconnect = true
+				}
+			}
+		case channel.ControlChange:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.ControlChange{
+					Time:       time.Now(),
+					Channel:    channel,
+					Controller: v.Controller(),
+					Value:      v.Value(),
+				}})
+				if err != nil {
+					common.Cont(err)
+					reconnect = true
+				}
+			}
+		case channel.NoteOffVelocity:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.NoteOffVelocity{
+					Time:     time.Now(),
+					Channel:  channel,
+					Key:      key,
+					Velocity: v.Velocity(),
+				}})
+				if err != nil {
+					common.Cont(err)
+					reconnect = true
+				}
+			}
+		case channel.Pitchbend:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.Pitchbend{
+					Time:     time.Now(),
+					Channel:  channel,
+					Value:    v.Value(),
+					AbsValue: v.AbsValue(),
+				}})
+				if err != nil {
+					common.Cont(err)
+					reconnect = true
+				}
+			}
+		case channel.PolyAftertouch:
+			channel := channels.CheckChannel(v.Channel(), csvRecords)
+			key := channels.CheckOffset(v.Channel(), v.Key(), csvRecords)
+			if channel != 255 {
+				err := encoder.Encode(types.TCPMessage{Body: types.PolyAftertouch{
+					Time:     time.Now(),
+					Channel:  channel,
+					Key:      key,
+					Pressure: v.Pressure(),
+				}})
+				if err != nil {
+					common.Cont(err)
+					reconnect = true
+				}
+			}
+		case types.Raw:
+			err := encoder.Encode(types.TCPMessage{Body: types.Raw{
+				Time: v.Time,
+				Data: v.Data,
+			}})
+			if err != nil {
+				common.Cont(err)
+				reconnect = true
+			}
+		default:
+			log.Println("Unknown message type:", v)
+		}
 	}
 }
 
@@ -361,94 +351,95 @@ func midiClientFeedback(cancel context.CancelFunc, conn net.Conn, writers []*wri
 	dec := gob.NewDecoder(conn)
 	for {
 		err := dec.Decode(&t)
-		if err == io.EOF {
+		if err != nil {
+			// EOF closes cleanly; any other error means the connection is
+			// broken, and looping would spin on the same error
+			if err != io.EOF {
+				common.Cont(err)
+			}
 			log.Println("Connection closed by server.")
 			cancel()
 			return
 		}
-		if err != nil {
-			common.Cont(err)
-		} else {
-			// print with midiTux
-			switch m := t.Body.(type) {
-			case types.NoteOn:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.NoteOn(writers[m.Channel], m.Key, m.Velocity))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgHiGreen,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.NoteOff:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.NoteOff(writers[m.Channel], m.Key))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgHiRed,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.ProgramChange:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.ProgramChange(writers[m.Channel], m.Program))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgHiYellow,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.Aftertouch:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.Aftertouch(writers[m.Channel], m.Pressure))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgHiBlue,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.ControlChange:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.ControlChange(writers[m.Channel], m.Controller, m.Value))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgHiMagenta,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.NoteOffVelocity:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.NoteOffVelocity(writers[m.Channel], m.Key, m.Velocity))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgYellow,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.Pitchbend:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.Pitchbend(writers[m.Channel], m.Value))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgMagenta,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.PolyAftertouch:
-				ms := common.HandleMs(m.Time)
-				common.Cont(writer.PolyAftertouch(writers[m.Channel], m.Key, m.Pressure))
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgCyan,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			case types.Raw:
-				// The client doesn't do all notes expansion, only the server
-				ms := common.HandleMs(m.Time)
-				// write the raw bytes to the MIDI device
-				_, err := out.Write(m.Data)
-				common.Cont(err)
-				midiTuxChan <- types.MidiTuxMessage{
-					Color: color.FgHiBlue,
-					T:     t.Body,
-					Ms:    ms,
-				}
-			default:
-				log.Println("Unknown message type:", m)
+		// print with midiTux
+		switch m := t.Body.(type) {
+		case types.NoteOn:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.NoteOn(writers[m.Channel], m.Key, m.Velocity))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgHiGreen,
+				T:     t.Body,
+				Ms:    ms,
 			}
+		case types.NoteOff:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.NoteOff(writers[m.Channel], m.Key))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgHiRed,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		case types.ProgramChange:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.ProgramChange(writers[m.Channel], m.Program))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgHiYellow,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		case types.Aftertouch:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.Aftertouch(writers[m.Channel], m.Pressure))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgHiBlue,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		case types.ControlChange:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.ControlChange(writers[m.Channel], m.Controller, m.Value))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgHiMagenta,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		case types.NoteOffVelocity:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.NoteOffVelocity(writers[m.Channel], m.Key, m.Velocity))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgYellow,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		case types.Pitchbend:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.Pitchbend(writers[m.Channel], m.Value))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgMagenta,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		case types.PolyAftertouch:
+			ms := common.HandleMs(m.Time)
+			common.Cont(writer.PolyAftertouch(writers[m.Channel], m.Key, m.Pressure))
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgCyan,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		case types.Raw:
+			// The client doesn't do all notes expansion, only the server
+			ms := common.HandleMs(m.Time)
+			// write the raw bytes to the MIDI device
+			_, err := out.Write(m.Data)
+			common.Cont(err)
+			midiTuxChan <- types.MidiTuxMessage{
+				Color: color.FgHiBlue,
+				T:     t.Body,
+				Ms:    ms,
+			}
+		default:
+			log.Println("Unknown message type:", m)
 		}
 	}
 }

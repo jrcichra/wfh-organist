@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import "./RockerTab.css";
 
 function RockerTab({
@@ -13,7 +13,6 @@ function RockerTab({
   setPressed: any;
 }) {
   const [className, setClassName]: [string, any] = useState("button");
-  const isMounted = useRef(false);
 
   function sendPushStop(id: string) {
     fetch("/api/midi/pushstop", {
@@ -31,20 +30,6 @@ function RockerTab({
     } else {
       setClassName("button");
     }
-  }, [pressed]);
-
-  useEffect(() => {
-    (async () => {
-      if (isMounted.current) {
-        if (pressed) {
-          setClassName("buttonActive");
-        } else {
-          setClassName("button");
-        }
-      } else {
-        isMounted.current = true;
-      }
-    })();
   }, [pressed]);
 
   return (

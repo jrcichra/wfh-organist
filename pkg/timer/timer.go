@@ -2,12 +2,16 @@ package timer
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
 // A timer that supports resetting without impacting consumers of the timer.
+// mu guards the context: Reset can swap it while a running countdown
+// goroutine and Done() callers read it.
 type Timer struct {
 	seconds int64
+	mu      sync.Mutex
 	context context.Context
 	cancel  context.CancelFunc
 	reset   chan struct{}
@@ -22,25 +26,32 @@ func NewTimer(duration time.Duration) *Timer {
 }
 
 func (t *Timer) Done() <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.context.Done()
 }
 
 func (t *Timer) Start() {
+	// capture the context here: if Reset swaps it later, this goroutine
+	// keeps counting on the one it started with and exits when that one
+	// is done
+	t.mu.Lock()
+	ctx := t.context
+	t.mu.Unlock()
 	remaining := t.seconds
 	go func() {
 		for {
 			select {
 			case <-t.reset:
 				remaining = t.seconds
-			case <-t.context.Done():
+			case <-ctx.Done():
 				return
 			default:
 				time.Sleep(1 * time.Second)
 				remaining--
-				// log.Println("Remaining:", remaining)
 				if remaining <= 0 {
-					// log.Println("Called cancel for the timer because remaining is 0")
-					t.cancel()
+					t.Stop()
+					return
 				}
 			}
 		}
@@ -48,7 +59,8 @@ func (t *Timer) Start() {
 }
 
 func (t *Timer) Reset() {
-	// log.Println("context err for timer", t.context.Err())
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.context.Err() == nil {
 		// reset the still running timer
 		select {
@@ -62,6 +74,7 @@ func (t *Timer) Reset() {
 }
 
 func (t *Timer) Stop() {
-	// log.Println("Called cancel for the timer from stop")
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.cancel()
 }

@@ -187,12 +187,15 @@ func (s *Server) handlePanicButton() {
 }
 
 func (s *Server) apiHandleStopButton(w http.ResponseWriter, r *http.Request) {
-	if s.stopPlaying == nil {
+	s.stopPlayingMutex.Lock()
+	stopPlaying := s.stopPlaying
+	s.stopPlaying = nil
+	s.stopPlayingMutex.Unlock()
+	if stopPlaying == nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	s.stopPlaying()
-	s.stopPlaying = nil
+	stopPlaying()
 	time.Sleep(time.Millisecond * 500)
 	s.handlePanicButton()
 	w.WriteHeader(http.StatusOK)
@@ -217,16 +220,23 @@ func (s *Server) apiHandlePlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := scanner.Text()
-	// start a player that opens the filename specified
-	var ctx context.Context
+	// a filename with path elements could point the player at files outside midi/
+	filename = filepath.Base(filename)
 	// stop the current player before starting a new one
-	if s.stopPlaying != nil {
-		s.stopPlaying()
+	s.stopPlayingMutex.Lock()
+	stopPlaying := s.stopPlaying
+	s.stopPlaying = nil
+	s.stopPlayingMutex.Unlock()
+	if stopPlaying != nil {
+		stopPlaying()
 		time.Sleep(time.Millisecond * 500)
 		s.handlePanicButton()
 		time.Sleep(time.Second * 3)
 	}
-	ctx, s.stopPlaying = context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopPlayingMutex.Lock()
+	s.stopPlaying = cancel
+	s.stopPlayingMutex.Unlock()
 	go player.PlayMidiFile(ctx, s.notesChan, "midi/"+filename, true)
 	// send a success message
 	w.WriteHeader(http.StatusOK)

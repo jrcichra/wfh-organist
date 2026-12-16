@@ -106,6 +106,10 @@ func allNotesOff(out midi.Out) {
 }
 
 func CheckAllNotesOff(data []byte) bool {
+	// short raw messages from the network used to panic on data[1]
+	if len(data) < 3 {
+		return false
+	}
 	ret := false
 	firstByte := data[0]
 	secondByte := data[1]
@@ -120,7 +124,8 @@ func CheckAllNotesOff(data []byte) bool {
 }
 
 func SetupCloseHandler(cancel context.CancelFunc, out midi.Out) {
-	c := make(chan os.Signal)
+	// buffered so a signal is never dropped while nobody is selecting yet
+	c := make(chan os.Signal, 1)
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-c
@@ -152,17 +157,6 @@ func GetMidiOutput(drv *driver.Driver, midiPort int) midi.Out {
 	out := outs[midiPort]
 	Must(out.Open())
 	return out
-}
-
-//TODO : good candidate for generics
-func Contains(s []string, str string) bool {
-	for _, v := range s {
-		if v == str {
-			return true
-		}
-	}
-
-	return false
 }
 
 func RegisterGobTypes() {

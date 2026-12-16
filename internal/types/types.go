@@ -12,14 +12,6 @@ type MidiCSVRecord struct {
 	Offset        int
 }
 
-// func (m *MidiMap) init() {
-// 	m.Maps = make(map[uint8]uint8)
-// }
-
-// func (m *MidiMap) add(input uint8, output uint8) {
-// 	m.Maps[input] = output
-// }
-
 type NoteOn struct {
 	Time     time.Time `json:"time"`
 	Channel  uint8     `json:"channel"`
@@ -84,7 +76,7 @@ type TCPMessage struct {
 	Body interface{}
 }
 
-//Messages sent to MidiTux to print
+// Messages sent to MidiTux to print
 type MidiTuxMessage struct {
 	Color color.Attribute
 	T     interface{}
